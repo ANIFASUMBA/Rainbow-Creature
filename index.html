@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Procedural Rainbow Creature</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+    }
+
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+
+    let width = (canvas.width = window.innerWidth);
+    let height = (canvas.height = window.innerHeight);
+
+    window.addEventListener("resize", () => {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+    });
+
+    const Input = {
+      mouse: { x: width * 0.5, y: height * 0.5, active: false },
+    };
+
+    window.addEventListener("mousemove", (e) => {
+      Input.mouse.x = e.clientX;
+      Input.mouse.y = e.clientY;
+      Input.mouse.active = true;
+    });
+
+    window.addEventListener("touchmove", (e) => {
+      if (e.touches.length > 0) {
+        Input.mouse.x = e.touches[0].clientX;
+        Input.mouse.y = e.touches[0].clientY;
+        Input.mouse.active = true;
+      }
+    }, { passive: true });
+
+    function dist(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    class SpineSegment {
+      constructor(x, y, length, radius, parent = null) {
+        this.x = x;
+        this.y = y;
+        this.length = length;
+        this.radius = radius;
+        this.parent = parent;
+        this.angle = 0;
+        this.color = "hsl(0, 100%, 62%)";
+      }
+
+      follow() {
+        if (!this.parent) return;
+        const dx = this.parent.x - this.x;
+        const dy = this.parent.y - this.y;
+        this.angle = Math.atan2(dy, dx);
+        this.x = this.parent.x - Math.cos(this.angle) * this.length;
+        this.y = this.parent.y - Math.sin(this.angle) * this.length;
+      }
+
+      draw(ctx) {
+        ctx.save();
+        ctx.strokeStyle = this.color;
+        ctx.fillStyle = this.color;
+        ctx.shadowColor = this.color;
+        ctx.shadowBlur = 10;
+
+        if (this.parent) {
+          ctx.lineWidth = Math.max(1.5, this.radius * 0.65);
+          ctx.beginPath();
+          ctx.moveTo(this.parent.x, this.parent.y);
+          ctx.lineTo(this.x, this.y);
+          ctx.stroke();
+        }
+
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    class Head extends SpineSegment {
+      constructor(x, y, radius) {
+        super(x, y, 0, radius, null);
+        this.angle = 0;
+      }
+
+      steerTo(target, speed) {
+        const dx = target.x - this.x;
+        const dy = target.y - this.y;
+        const d = Math.hypot(dx, dy);
+        if (d < 1) return;
+
+        const desiredAngle = Math.atan2(dy, dx);
+        let diff = desiredAngle - this.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+
+        this.angle += diff * 0.16;
+        const moveSpeed = Math.min(speed, d * 0.14);
+        this.x += Math.cos(this.angle) * moveSpeed;
+        this.y += Math.sin(this.angle) * moveSpeed;
+      }
+
+      draw(ctx) {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.angle);
+        ctx.strokeStyle = this.color;
+        ctx.fillStyle = this.color;
+        ctx.shadowColor = this.color;
+        ctx.shadowBlur = 14;
+        ctx.lineWidth = 2;
+
+        const feelerLen = 28;
+        const spread = 0.45;
+        for (const dir of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(this.radius * 0.6, 0);
+          ctx.quadraticCurveTo(
+            feelerLen * 0.6,
+            dir * feelerLen * 0.55,
+            feelerLen,
+            dir * feelerLen * spread
+          );
+          ctx.stroke();
+        }
+
+        ctx.beginPath();
+        ctx.ellipse(0, 0, this.radius * 1.2, this.radius * 0.75, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    class Leg {
+      constructor(hip, side) {
+        this.hip = hip;
+        this.side = side === 0 ? -1 : 1;
+        this.seg1 = 22;
+        this.seg2 = 24;
+        this.reach = 22;
+        this.rest = { x: hip.x, y: hip.y };
+        this.foot = { x: hip.x, y: hip.y };
+        this.joint = { x: hip.x, y: hip.y };
+        this.stepping = false;
+        this.stepProgress = 0;
+        this.stepStart = { x: hip.x, y: hip.y };
+        this.stepTarget = { x: hip.x, y: hip.y };
+        this.updateRest();
+      }
+
+      updateRest() {
+        const perpAngle = this.hip.angle + this.side * (Math.PI * 0.55);
+        const outDist = (this.seg1 + this.seg2) * 0.78;
+        this.rest.x = this.hip.x + Math.cos(perpAngle) * outDist;
+        this.rest.y = this.hip.y + Math.sin(perpAngle) * outDist;
+      }
+
+      step() {
+        if (this.stepping) return;
+        this.stepping = true;
+        this.stepProgress = 0;
+        this.stepStart.x = this.foot.x;
+        this.stepStart.y = this.foot.y;
+        const leadAngle = this.hip.angle + this.side * (Math.PI * 0.45);
+        const outDist = (this.seg1 + this.seg2) * 0.85;
+        this.stepTarget.x = this.hip.x + Math.cos(leadAngle) * outDist;
+        this.stepTarget.y = this.hip.y + Math.sin(leadAngle) * outDist;
+      }
+
+      solveIK() {
+        this.updateRest();
+
+        if (this.stepping) {
+          this.stepProgress += 0.16;
+          const t = Math.min(1, this.stepProgress);
+          const lift = Math.sin(t * Math.PI) * 8;
+          this.foot.x =
+            this.stepStart.x + (this.stepTarget.x - this.stepStart.x) * t;
+          this.foot.y =
+            this.stepStart.y + (this.stepTarget.y - this.stepStart.y) * t - lift;
+          if (t >= 1) {
+            this.stepping = false;
+          }
+        }
+
+        const dx = this.foot.x - this.hip.x;
+        const dy = this.foot.y - this.hip.y;
+        const maxReach = this.seg1 + this.seg2 - 0.5;
+        const d = Math.min(Math.max(Math.hypot(dx, dy), 4), maxReach);
+
+        const baseAngle = Math.atan2(dy, dx);
+        const cosAngle = Math.max(
+          -1,
+          Math.min(
+            1,
+            (this.seg1 * this.seg1 + d * d - this.seg2 * this.seg2) /
+              (2 * this.seg1 * d)
+          )
+        );
+        const elbowOffset = Math.acos(cosAngle) * this.side;
+        const jointAngle = baseAngle + elbowOffset;
+
+        this.joint.x = this.hip.x + Math.cos(jointAngle) * this.seg1;
+        this.joint.y = this.hip.y + Math.sin(jointAngle) * this.seg1;
+      }
+
+      draw(ctx, color) {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 8;
+        ctx.lineWidth = 1.6;
+
+        ctx.beginPath();
+        ctx.moveTo(this.hip.x, this.hip.y);
+        ctx.lineTo(this.joint.x, this.joint.y);
+        ctx.lineTo(this.foot.x, this.foot.y);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    class Creature {
+      constructor(spine, legs, speed) {
+        this.spine = spine;
+        this.head = spine[0];
+        this.legs = [];
+        for (let i = 0; i < legs.length; i++) {
+          const hip = this.spine[legs[i]];
+          this.legs.push(new Leg(hip, i % 2));
+        }
+        this.speed = speed;
+      }
+
+      update(timeSec) {
+        const target = Input.mouse.active
+          ? Input.mouse
+          : {
+              x: width * 0.5 + Math.cos(timeSec * 1.4) * Math.min(width, height) * 0.25,
+              y: height * 0.5 + Math.sin(timeSec * 2.1) * Math.min(width, height) * 0.22,
+            };
+
+        this.head.steerTo(target, this.speed);
+
+        this.spine.forEach((seg, i) => {
+          seg.follow();
+          seg.color = `hsl(${i * 7 + timeSec * 90}, 100%, 62%)`;
+        });
+
+        for (const leg of this.legs) {
+          if (dist(leg.foot, leg.rest) > leg.reach) leg.step();
+          leg.solveIK();
+        }
+      }
+
+      draw(ctx) {
+        for (let i = 0; i < this.legs.length; i++) {
+          const leg = this.legs[i];
+          leg.draw(ctx, leg.hip.color);
+        }
+        for (let i = this.spine.length - 1; i >= 1; i--) {
+          this.spine[i].draw(ctx);
+        }
+        this.head.draw(ctx);
+      }
+    }
+
+    function createCreature() {
+      const spine = [];
+      const count = 90; // Increased from 42 for a much longer body
+      const head = new Head(width * 0.5, height * 0.5, 11);
+      spine.push(head);
+
+      for (let i = 1; i < count; i++) {
+        const taper = 1 - i / (count * 1.15);
+        const radius = Math.max(1.5, 9 * taper);
+        const segLen = Math.max(5, 10.5 * taper + 2.5);
+        spine.push(new SpineSegment(head.x - i * segLen, head.y, segLen, radius, spine[i - 1]));
+      }
+
+      const legIndices = [];
+      for (let i = 2; i < count - 4; i += 2) {
+        legIndices.push(i, i);
+      }
+
+      return new Creature(spine, legIndices, 18);
+    }
+
+    const creature = createCreature();
+    const startTime = performance.now();
+
+    function loop(now) {
+      const timeSec = (now - startTime) * 0.001;
+
+      ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+      ctx.fillRect(0, 0, width, height);
+
+      creature.update(timeSec);
+      creature.draw(ctx);
+
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
